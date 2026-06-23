@@ -46,6 +46,7 @@ BearSSLClient::BearSSLClient(Client& client, const br_x509_trust_anchor* myTAs, 
 
 BearSSLClient::BearSSLClient(Client* client, const br_x509_trust_anchor* myTAs, int myNumTAs) :
   _client(client),
+  _ioTimeoutDeadline(0),
   _TAs(myTAs),
   _numTAs(myNumTAs),
   _taDynamicallyDecode(false),
@@ -503,9 +504,13 @@ int BearSSLClient::connectSSL(const char* host)
   br_x509_minimal_set_time(&_xc, days, sec);
 
   // use our own socket I/O operations
-  br_sslio_init(&_ioc, &_sc.eng, BearSSLClient::clientRead, _client, BearSSLClient::clientWrite, _client);
+  br_sslio_init(&_ioc, &_sc.eng, BearSSLClient::clientRead, this, BearSSLClient::clientWrite, this);
 
-  br_sslio_flush(&_ioc);
+  _ioTimeoutDeadline = _timeout ? millis() + _timeout : 0;
+  if (br_sslio_flush(&_ioc) < 0) {
+    _ioTimeoutDeadline = 0;
+    return 0;
+  }
 
   while (1) {
     unsigned state = br_ssl_engine_current_state(&_sc.eng);
@@ -513,10 +518,17 @@ int BearSSLClient::connectSSL(const char* host)
     if (state & BR_SSL_SENDAPP) {
       break;
     } else if (state & BR_SSL_CLOSED) {
+      _ioTimeoutDeadline = 0;
+      return 0;
+    } else if (_ioTimeoutDeadline && (long)(millis() - _ioTimeoutDeadline) >= 0) {
+      stop();
+      _ioTimeoutDeadline = 0;
       return 0;
     }
+    delay(1);
   }
 
+  _ioTimeoutDeadline = 0;
   return 1;
 }
 
@@ -524,7 +536,13 @@ int BearSSLClient::connectSSL(const char* host)
 
 int BearSSLClient::clientRead(void *ctx, unsigned char *buf, size_t len)
 {
-  Client* c = (Client*)ctx;
+  BearSSLClient* self = (BearSSLClient*)ctx;
+  Client* c = self->_client;
+
+  if (self->_ioTimeoutDeadline && (long)(millis() - self->_ioTimeoutDeadline) >= 0) {
+    c->stop();
+    return -1;
+  }
 
   if (!c->connected()) {
     return -1;
@@ -555,7 +573,13 @@ int BearSSLClient::clientRead(void *ctx, unsigned char *buf, size_t len)
 
 int BearSSLClient::clientWrite(void *ctx, const unsigned char *buf, size_t len)
 {
-  Client* c = (Client*)ctx;
+  BearSSLClient* self = (BearSSLClient*)ctx;
+  Client* c = self->_client;
+
+  if (self->_ioTimeoutDeadline && (long)(millis() - self->_ioTimeoutDeadline) >= 0) {
+    c->stop();
+    return -1;
+  }
 
 #ifdef DEBUGSERIAL
   DEBUGSERIAL.print("BearSSLClient::clientWrite - ");

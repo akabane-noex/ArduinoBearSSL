@@ -101,6 +101,7 @@ private:
 
 private:
   Client* _client;
+  unsigned long _ioTimeoutDeadline;
   const br_x509_trust_anchor* _TAs;
   int _numTAs;
   bool _taDynamicallyDecode;
